@@ -1,16 +1,15 @@
 
+import os
 import re
 import io
 import csv
 import asyncio
 import logging
-
 import requests
 
 from urllib.parse import urlparse, parse_qs
 
 from openpyxl import Workbook
-
 from telegram import Update
 from telegram.ext import (
     Application,
@@ -21,39 +20,36 @@ from telegram.ext import (
 )
 
 
-# ==================================================
+# ==========================================
 # CONFIGURATION
-# ==================================================
+# ==========================================
 
-BOT_TOKEN = "8602726770:AAHNiTNIlwKTlRG_l3YTSBzbntzE2QWryeg"
+BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 
-CHECK_DELAY = 1.5
+CHECK_DELAY = 2
 PROGRESS_UPDATE_EVERY = 3
 
 HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 Chrome/120.0 Safari/537.36"
-    )
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36"
 }
 
 logging.basicConfig(
-    format="%(asctime)s - %(levelname)s - %(message)s",
-    level=logging.INFO
+    level=logging.INFO,
+    format="%(asctime)s - %(levelname)s - %(message)s"
 )
 
 logger = logging.getLogger(__name__)
 
 
-# ==================================================
-# GOOGLE SHEET URL PARSER
-# ==================================================
+# ==========================================
+# GOOGLE SHEET URL
+# ==========================================
 
-def parse_sheet_url(sheet_url):
+def parse_sheet_url(url):
 
     match = re.search(
         r"/spreadsheets/d/([a-zA-Z0-9_-]+)",
-        sheet_url
+        url
     )
 
     if not match:
@@ -61,38 +57,29 @@ def parse_sheet_url(sheet_url):
 
     sheet_id = match.group(1)
 
-    parsed = urlparse(sheet_url)
-    params = parse_qs(parsed.query)
+    params = parse_qs(urlparse(url).query)
 
     gid = params.get("gid", ["0"])[0]
 
     return sheet_id, gid
 
 
-# ==================================================
-# GOOGLE SHEET CSV READER
-# ==================================================
+# ==========================================
+# GOOGLE SHEET READER
+# ==========================================
 
-def read_google_sheet(sheet_url):
+def read_google_sheet(url):
 
-    sheet_id, gid = parse_sheet_url(sheet_url)
+    sheet_id, gid = parse_sheet_url(url)
 
-    urls = [
-
-        (
-            "https://docs.google.com/spreadsheets/d/"
-            f"{sheet_id}/export?format=csv&gid={gid}"
-        ),
-
-        (
-            "https://docs.google.com/spreadsheets/d/"
-            f"{sheet_id}/gviz/tq?tqx=out:csv&gid={gid}"
-        )
+    csv_urls = [
+        f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv&gid={gid}",
+        f"https://docs.google.com/spreadsheets/d/{sheet_id}/gviz/tq?tqx=out:csv&gid={gid}"
     ]
 
     errors = []
 
-    for csv_url in urls:
+    for csv_url in csv_urls:
 
         try:
 
@@ -109,11 +96,8 @@ def read_google_sheet(sheet_url):
                 errors="replace"
             )
 
-            if (
-                "<html" in content[:1000].lower()
-                or "<!doctype html" in content[:1000].lower()
-            ):
-                errors.append("Google returned an HTML page.")
+            if "<html" in content[:1000].lower():
+                errors.append("Sheet is not publicly accessible")
                 continue
 
             reader = csv.DictReader(
@@ -121,30 +105,26 @@ def read_google_sheet(sheet_url):
             )
 
             if not reader.fieldnames:
-                errors.append("No column headers found.")
                 continue
 
             rows = []
 
             for row in reader:
 
-                normalized = {
-                    str(key).strip().lower(): (
-                        value or ""
-                    ).strip()
-
-                    for key, value in row.items()
-                    if key
+                data = {
+                    str(k).strip().lower(): (v or "").strip()
+                    for k, v in row.items()
+                    if k
                 }
 
                 username = (
-                    normalized.get("username")
-                    or normalized.get("user name")
-                    or normalized.get("twitter username")
+                    data.get("username")
+                    or data.get("user name")
+                    or data.get("twitter username")
                     or ""
                 ).strip().lstrip("@")
 
-                email = normalized.get("email", "").strip()
+                email = data.get("email", "")
 
                 if username:
 
@@ -156,34 +136,29 @@ def read_google_sheet(sheet_url):
             if rows:
                 return rows
 
-            errors.append(
-                "Username column not found or no usernames available."
-            )
-
         except Exception as error:
 
             errors.append(str(error))
 
     raise ValueError(
-        "Google Sheet could not be read.\n"
-        + "\n".join(errors)
-        + "\n\nCheck Anyone with the link → Viewer permission "
-        "and the correct sheet tab."
+        "Could not read Google Sheet. "
+        "Check sharing permission and Username column. "
+        + " | ".join(errors)
     )
 
 
-# ==================================================
-# PUBLIC X ACCOUNT CHECKER
-# ==================================================
+# ==========================================
+# PUBLIC X PROFILE CHECKER
+# ==========================================
 
 def check_username(username):
 
-    profile_url = f"https://x.com/{username}"
+    url = f"https://x.com/{username}"
 
     try:
 
         response = requests.get(
-            profile_url,
+            url,
             headers=HEADERS,
             timeout=20,
             allow_redirects=True
@@ -206,21 +181,14 @@ def check_username(username):
         if response.status_code != 200:
             return "Unknown"
 
-        title_match = re.search(
+        title = re.search(
             r"<title[^>]*>(.*?)</title>",
             page,
             re.DOTALL
         )
 
-        if title_match:
-
-            title = title_match.group(1)
-
-            if (
-                f"@{username.lower()}" in title
-                or username.lower() in title
-            ):
-                return "OK"
+        if title and username.lower() in title.group(1):
+            return "OK"
 
         return "Unknown"
 
@@ -229,35 +197,32 @@ def check_username(username):
         return "Unknown"
 
 
-# ==================================================
+# ==========================================
 # PROGRESS BAR
-# ==================================================
+# ==========================================
 
 def progress_bar(current, total):
 
-    if total == 0:
+    if total <= 0:
         return "⬜" * 15
 
-    filled = int((current / total) * 15)
+    filled = int(current / total * 15)
 
-    return (
-        "🟦" * filled
-        + "⬜" * (15 - filled)
-    )
+    return "🟦" * filled + "⬜" * (15 - filled)
 
 
-# ==================================================
+# ==========================================
 # EXCEL EXPORT
-# ==================================================
+# ==========================================
 
 def create_excel(accounts):
 
-    workbook = Workbook()
+    wb = Workbook()
 
-    sheet = workbook.active
-    sheet.title = "OK Accounts"
+    ws = wb.active
+    ws.title = "OK Accounts"
 
-    sheet.append([
+    ws.append([
         "Email",
         "Username",
         "Status",
@@ -268,110 +233,100 @@ def create_excel(accounts):
 
         username = account["username"]
 
-        sheet.append([
+        ws.append([
             account["email"],
             username,
             "OK",
             f"https://x.com/{username}"
         ])
 
-    sheet.freeze_panes = "A2"
+    ws.freeze_panes = "A2"
 
     output = io.BytesIO()
 
-    workbook.save(output)
+    wb.save(output)
 
     output.seek(0)
 
     return output
 
 
-# ==================================================
+# ==========================================
 # START COMMAND
-# ==================================================
+# ==========================================
 
-async def start(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE
-):
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     context.user_data["waiting"] = True
 
     await update.message.reply_text(
         "🤖 X ACCOUNT CHECKER\n\n"
-        "স্বাগতম!\n\n"
-        "📊 Google Sheet-এর লিংক পাঠান।\n\n"
-        "⚙️ Sheet Permission:\n"
+        "Welcome!\n\n"
+        "📊 Send your Google Sheet link.\n\n"
+        "Sheet Permission:\n"
         "Anyone with the link → Viewer\n\n"
-        "শুধু Username এবং Email কলাম ব্যবহার করা হবে।\n\n"
-        "❌ Cancel করতে /cancel লিখুন।"
+        "Required column: Username\n\n"
+        "Use /cancel to cancel checking."
     )
 
 
-# ==================================================
+# ==========================================
 # CANCEL COMMAND
-# ==================================================
+# ==========================================
 
-async def cancel(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE
-):
-
-    context.user_data["waiting"] = False
+async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     event = context.user_data.get("cancel_event")
 
-    if event:
+    if event and not event.is_set():
+
         event.set()
 
         await update.message.reply_text(
-            "🛑 Checking cancel request received."
+            "🛑 Cancellation requested."
         )
 
     else:
 
+        context.user_data["waiting"] = False
+
         await update.message.reply_text(
-            "বর্তমানে কোনো Checking চলছে না।"
+            "No active checking process."
         )
 
 
-# ==================================================
-# CHECKING PROCESS
-# ==================================================
+# ==========================================
+# CHECKING ENGINE
+# ==========================================
 
 async def run_checking(
     application,
     chat_id,
-    user_id,
     sheet_url,
     cancel_event
 ):
-
-    message = None
 
     try:
 
         message = await application.bot.send_message(
             chat_id=chat_id,
-            text="⏳ Reading Google Sheet..."
+            text="📥 Reading Google Sheet..."
         )
-
-        # Read sheet without blocking Telegram
 
         accounts = await asyncio.to_thread(
             read_google_sheet,
             sheet_url
         )
 
-        if not accounts:
+        total = len(accounts)
+
+        if total == 0:
 
             await message.edit_text(
-                "❌ কোনো Username পাওয়া যায়নি।"
+                "❌ No usernames found."
             )
 
             return
-
-        total = len(accounts)
 
         counts = {
             "OK": 0,
@@ -384,12 +339,10 @@ async def run_checking(
 
         await message.edit_text(
             "🚀 CHECKING STARTED\n\n"
-            f"📊 Total Accounts: {total}\n"
-            "✅ Checked: 0\n\n"
+            f"Total: {total}\n"
+            f"Checked: 0/{total}\n"
             f"{progress_bar(0, total)}"
         )
-
-        # Main checking loop
 
         for index, account in enumerate(accounts, 1):
 
@@ -406,25 +359,18 @@ async def run_checking(
             counts[status] += 1
 
             if status == "OK":
-
                 ok_accounts.append(account)
-
-            # Update progress
 
             if (
                 index % PROGRESS_UPDATE_EVERY == 0
                 or index == total
             ):
 
-                progress_text = (
+                progress = (
                     "🔍 ACCOUNT CHECKING\n\n"
-
-                    f"👤 Current: @{username}\n\n"
-
-                    f"📊 Progress: {index}/{total}\n"
-
+                    f"Current: @{username}\n\n"
+                    f"Progress: {index}/{total}\n"
                     f"{progress_bar(index, total)}\n\n"
-
                     f"🟢 OK: {counts['OK']}\n"
                     f"🔴 Suspended: {counts['Suspended']}\n"
                     f"🟡 Locked: {counts['Locked']}\n"
@@ -432,41 +378,31 @@ async def run_checking(
                 )
 
                 try:
-
-                    await message.edit_text(
-                        progress_text
-                    )
-
+                    await message.edit_text(progress)
                 except Exception:
                     pass
 
             await asyncio.sleep(CHECK_DELAY)
 
-        # Final summary
+        checked = sum(counts.values())
 
-        was_cancelled = cancel_event.is_set()
-
-        summary = (
-            "🛑 CHECKING CANCELLED\n\n"
-            if was_cancelled
-            else "✅ CHECKING COMPLETED\n\n"
+        title = (
+            "🛑 CHECKING CANCELLED"
+            if cancel_event.is_set()
+            else "✅ CHECKING COMPLETED"
         )
 
-        summary += (
-            f"📊 Total: {total}\n"
-            f"🔎 Checked: {sum(counts.values())}\n\n"
-
+        summary = (
+            f"{title}\n\n"
+            f"Total: {total}\n"
+            f"Checked: {checked}\n\n"
             f"🟢 OK: {counts['OK']}\n"
             f"🔴 Suspended: {counts['Suspended']}\n"
             f"🟡 Locked: {counts['Locked']}\n"
-            f"⚪ Unknown: {counts['Unknown']}\n\n"
-
-            f"📁 Exportable OK: {len(ok_accounts)}"
+            f"⚪ Unknown: {counts['Unknown']}"
         )
 
         await message.edit_text(summary)
-
-        # Excel export
 
         if ok_accounts:
 
@@ -480,9 +416,8 @@ async def run_checking(
                 document=excel,
                 filename="OK_Accounts.xlsx",
                 caption=(
-                    "📁 OK Accounts Report\n"
-                    f"Total: {len(ok_accounts)}\n"
-                    "Contains Email, Username, Status and URL."
+                    f"📁 OK Accounts Report\n"
+                    f"Total: {len(ok_accounts)}"
                 )
             )
 
@@ -490,33 +425,22 @@ async def run_checking(
 
             await application.bot.send_message(
                 chat_id=chat_id,
-                text="ℹ️ কোনো নিশ্চিত OK Account পাওয়া যায়নি।"
+                text="No confirmed OK accounts found."
             )
 
     except Exception as error:
 
-        logger.exception("Checking failed")
+        logger.exception("Checking error")
 
         await application.bot.send_message(
             chat_id=chat_id,
-            text=(
-                "❌ ERROR\n\n"
-                f"{str(error)[:2500]}"
-            )
+            text=f"❌ Error: {str(error)[:1500]}"
         )
 
-    finally:
 
-        # Reset user state
-
-        # Only reset if this is still the current job.
-        # The caller manages the event reference.
-        pass
-
-
-# ==================================================
+# ==========================================
 # RECEIVE GOOGLE SHEET LINK
-# ==================================================
+# ==========================================
 
 async def receive_message(
     update: Update,
@@ -526,7 +450,7 @@ async def receive_message(
     if not context.user_data.get("waiting"):
 
         await update.message.reply_text(
-            "প্রথমে /start দিন।"
+            "Please send /start first."
         )
 
         return
@@ -538,99 +462,84 @@ async def receive_message(
     ):
 
         await update.message.reply_text(
-            "❌ সঠিক Google Sheet URL পাঠান।"
+            "❌ Invalid Google Sheet link."
         )
 
         return
-
-    context.user_data["waiting"] = False
-
-    # Stop duplicate jobs
 
     old_event = context.user_data.get("cancel_event")
 
     if old_event and not old_event.is_set():
 
         await update.message.reply_text(
-            "⚠️ একটি কাজ ইতোমধ্যে চলছে।"
+            "⚠️ A checking job is already running."
         )
 
         return
 
-    cancel_event = asyncio.Event()
+    context.user_data["waiting"] = False
 
-    context.user_data["cancel_event"] = cancel_event
+    event = asyncio.Event()
+
+    context.user_data["cancel_event"] = event
 
     await update.message.reply_text(
-        "📥 Sheet link received!\n"
-        "⏳ Checking will start shortly..."
+        "📥 Link received!\n"
+        "Starting checker..."
     )
-
-    # Run as background task so /cancel can work
 
     task = context.application.create_task(
         run_checking(
             context.application,
             update.effective_chat.id,
-            update.effective_user.id,
             sheet_url,
-            cancel_event
+            event
         )
     )
 
     context.user_data["checking_task"] = task
 
 
-# ==================================================
-# MAIN APPLICATION
-# ==================================================
+# ==========================================
+# MAIN
+# ==========================================
 
 def main():
 
-    if (
-        not BOT_TOKEN
-        or BOT_TOKEN == "YOUR_BOT_TOKEN"
-    ):
+    if not BOT_TOKEN:
 
         raise ValueError(
-            "Please add your Telegram Bot Token."
+            "BOT_TOKEN is missing in Railway Variables"
         )
 
-    application = (
+    app = (
         Application.builder()
         .token(BOT_TOKEN)
         .concurrent_updates(True)
         .build()
     )
 
-    application.add_handler(
+    app.add_handler(
         CommandHandler("start", start)
     )
 
-    application.add_handler(
+    app.add_handler(
         CommandHandler("cancel", cancel)
     )
 
-    application.add_handler(
+    app.add_handler(
         MessageHandler(
             filters.TEXT & ~filters.COMMAND,
             receive_message
         )
     )
 
-    print("================================")
-    print("TELEGRAM BOT STARTED")
-    print("================================")
+    logger.info("Telegram Bot Started")
 
-    application.run_polling(
+    app.run_polling(
         drop_pending_updates=True
     )
 
 
-# ==================================================
-# RUN
-# ==================================================
-
 if __name__ == "__main__":
-
     main()
