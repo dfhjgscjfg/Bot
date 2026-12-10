@@ -25,7 +25,7 @@ from telegram.ext import (
 # CONFIGURATION
 # ==================================================
 
-BOT_TOKEN = "YOUR_BOT_TOKEN"
+BOT_TOKEN = "8602726770:AAHNiTNIlwKTlRG_l3YTSBzbntzE2QWryeg"
 
 CHECK_DELAY = 1.5
 PROGRESS_UPDATE_EVERY = 3
